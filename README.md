@@ -4,7 +4,7 @@ A small treasury app that holds USDC and USDT in [Nuvion](https://docs.nuvion.co
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fumohpyro%2Fnuvion-stablecoin-example&project-name=stablecoin-treasury&repository-name=nuvion-stablecoin-example&env=SESSION_SECRET&envDescription=A%20long%20random%20string%20that%20seals%20each%20visitor%27s%20cookie&envLink=https%3A%2F%2Fgithub.com%2Fumohpyro%2Fnuvion-stablecoin-example%23run-it)
 
-> The button works once this repository is public. It asks for one value, `SESSION_SECRET`. Visitors add their own Nuvion sandbox key on the Settings page.
+> The button asks for one value, `SESSION_SECRET`. Visitors add their own Nuvion sandbox key on the Settings page.
 
 > Independent demo. Sandbox only, no real funds move on-chain. Not financial or investment advice. Not affiliated with or endorsed by Circle, Tether or any stablecoin issuer. Use fake details only. See the app's `/privacy` page.
 
