@@ -8,7 +8,7 @@ import { clearConfig, configSchema, getConfig, readConfig, saveConfig, sealWebho
 import { ConfigError } from "@/lib/env";
 import { publicHttpsOrigin } from "@/lib/origin";
 import { limited } from "@/lib/ratelimit";
-import { nuvionAs } from "@/lib/nuvion";
+import { listEntities, nuvionAs } from "@/lib/nuvion";
 
 /*
  * Server Actions are public POST endpoints. These ones only ever act with the key the visitor typed, on that
@@ -48,8 +48,7 @@ export async function lookup(input: z.input<typeof keySchema>) {
   return guard(async () => {
     await throttle();
     const { apiKey } = keySchema.parse(input);
-    const all = await nuvionAs(apiKey).entities.list({ limit: 50 });
-    return { entities: all.data.filter((e) => e.status === "approved").slice(0, 10).map((e): Option => ({ id: e.id, name: e.name })) };
+    return { entities: (await listEntities(apiKey)).map((e): Option => ({ id: e.id, name: e.name })) };
   });
 }
 
@@ -58,8 +57,7 @@ export async function lookupStored() {
   return guard(async () => {
     await throttle();
     const { apiKey } = await getConfig();
-    const all = await nuvionAs(apiKey).entities.list({ limit: 50 });
-    return { entities: all.data.filter((e) => e.status === "approved").slice(0, 10).map((e): Option => ({ id: e.id, name: e.name })) };
+    return { entities: (await listEntities(apiKey)).map((e): Option => ({ id: e.id, name: e.name })) };
   });
 }
 
