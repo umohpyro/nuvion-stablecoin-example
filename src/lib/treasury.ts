@@ -1,8 +1,9 @@
 import "server-only";
+import type { PaymentDetailCreateParams } from "@umohpyro/nuvion";
 import { CHAINS, isChain, type Chain } from "@/lib/chains";
 import { getConfig } from "@/lib/config";
 import { isStablecoin } from "@/lib/money";
-import { nuvion, type ApiAccount, type ApiAccountDetails, type ApiTransfer, type Counterparty, type List, type PaymentDetail } from "@/lib/nuvion";
+import { nuvion, type ApiAccount, type ApiAccountDetails, type ApiTransfer, type Counterparty, type PaymentDetail } from "@/lib/nuvion";
 
 export interface TreasuryAccount extends ApiAccount {
   wallet: ApiAccountDetails | null;
@@ -12,13 +13,13 @@ export interface TreasuryAccount extends ApiAccount {
 /** The visitor's entity. Every Nuvion call acts for it. */
 const entityId = async () => (await getConfig()).entityId;
 
-export const listAccounts = async (): Promise<ApiAccount[]> => (await nuvion<List<ApiAccount>>("GET", `/accounts?entity_id=${await entityId()}&limit=100`)).data;
+export const listAccounts = async () => (await (await nuvion()).accounts.list({ entity_id: await entityId(), limit: 100 })).data as ApiAccount[];
 
 /** Every account of the entity, with its wallet when it is a stablecoin account. Two calls, any number of accounts. */
 export async function loadAccounts(): Promise<TreasuryAccount[]> {
-  const [accounts, details] = await Promise.all([listAccounts(), nuvion<List<ApiAccountDetails>>("GET", `/account-details?entity_id=${await entityId()}&limit=100`)]);
+  const [accounts, details] = await Promise.all([listAccounts(), (await nuvion()).accountDetails.list({ entity_id: await entityId(), limit: 100 })]);
   return accounts.map((a) => {
-    const wallet = details.data.find((d) => d.account_id === a.id && d.asset_type === "stablecoin") ?? null;
+    const wallet = (details.data as ApiAccountDetails[]).find((d) => d.account_id === a.id && d.asset_type === "stablecoin") ?? null;
     return { ...a, wallet, chain: wallet?.chain && isChain(wallet.chain) ? wallet.chain : null };
   });
 }
@@ -28,7 +29,7 @@ export const accountLabel = (a: TreasuryAccount) =>
 export const stablecoinAccounts = (all: TreasuryAccount[]) => all.filter((a) => isStablecoin(a.currency));
 
 export async function loadTransfers(limit = 50): Promise<ApiTransfer[]> {
-  return (await nuvion<List<ApiTransfer>>("GET", `/transfers?entity_id=${await entityId()}&limit=${limit}`)).data;
+  return (await (await nuvion()).transfers.list({ entity_id: await entityId(), limit })).data as ApiTransfer[];
 }
 
 /**
@@ -61,10 +62,11 @@ export const selfCounterparty = async () => {
   const entity = await entityId();
   // Keyed by entity: the cache is shared by every visitor on this server instance.
   return cached(`self|${entity}`, async () => {
-    const existing = await nuvion<List<Counterparty>>("GET", `/counterparties?entity_id=${entity}&search=${encodeURIComponent(SELF_NICKNAME)}&limit=100`);
+    const api = await nuvion();
+    const existing = await api.counterparties.list({ entity_id: entity, search: SELF_NICKNAME, limit: 100 });
     const found = existing.data.find((c) => c.nickname === SELF_NICKNAME);
     if (found) return found.id;
-    return (await nuvion<Counterparty>("POST", "/counterparties", { type: "business", entity_id: entity, nickname: SELF_NICKNAME, profile: profile(SELF_NICKNAME, "supplier") })).id;
+    return (await api.counterparties.create({ type: "business", entity_id: entity, nickname: SELF_NICKNAME, profile: profile(SELF_NICKNAME, "supplier") })).id;
   });
 };
 
@@ -88,17 +90,17 @@ const toRecipient = (c: RecipientRow): Recipient[] =>
 
 /** A recipient is a counterparty whose `meta` holds the network and address. Nuvion stores it, so this app needs no database. */
 export async function listRecipients(): Promise<Recipient[]> {
-  const r = await nuvion<List<RecipientRow>>("GET", `/counterparties?entity_id=${await entityId()}&search=Recipient&status=active&limit=100`);
-  return r.data.flatMap(toRecipient);
+  const r = await (await nuvion()).counterparties.list({ entity_id: await entityId(), search: "Recipient", status: "active", limit: 100 });
+  return (r.data as RecipientRow[]).flatMap(toRecipient);
 }
 
 export async function getRecipient(id: string): Promise<Recipient | null> {
-  const r = await nuvion<RecipientRow>("GET", `/counterparties/${id}?entity_id=${await entityId()}`);
-  return toRecipient(r)[0] ?? null;
+  const r = await (await nuvion()).counterparties.get(id, { entity_id: await entityId() });
+  return toRecipient(r as RecipientRow)[0] ?? null;
 }
 
 export async function createRecipient(name: string, chain: Chain, address: string): Promise<Recipient> {
-  const c = await nuvion<Counterparty>("POST", "/counterparties", {
+  const c = await (await nuvion()).counterparties.create({
     type: "business",
     entity_id: await entityId(),
     nickname: `${RECIPIENT_PREFIX}${name}`,
@@ -113,7 +115,9 @@ async function paymentDetail(counterpartyId: string, want: Partial<PaymentDetail
   const key = ["pd", counterpartyId, want.payment_method, want.currency, want.account_number, want.wallet_address, want.blockchain_network].join("|").toLowerCase();
   const entity = await entityId();
   return cached(key, async () => {
-    const list = await nuvion<List<PaymentDetail>>("GET", `/counterparties/${counterpartyId}/payment-details?entity_id=${entity}&limit=100`);
+    // Not an SDK method yet: `request` reaches any endpoint with the same errors and retries.
+    const api = await nuvion();
+    const list = await api.request<{ data: PaymentDetail[] }>("GET", `/counterparties/${counterpartyId}/payment-details`, { query: { entity_id: entity, limit: 100 } });
     const same = (p: PaymentDetail) =>
       p.payment_method === want.payment_method &&
       p.currency === want.currency &&
@@ -122,7 +126,7 @@ async function paymentDetail(counterpartyId: string, want: Partial<PaymentDetail
       p.blockchain_network === want.blockchain_network;
     const found = list.data.find(same);
     if (found) return found.id;
-    const made = await nuvion<PaymentDetail>("POST", "/payment-details", { ...create, ...want, entity_id: entity, counterparty_id: counterpartyId });
+    const made = await api.paymentDetails.create({ ...create, ...want, entity_id: entity, counterparty_id: counterpartyId } as PaymentDetailCreateParams);
     return made.id;
   });
 }
@@ -158,14 +162,12 @@ export interface BankDetails {
  */
 export async function payoutTarget(b: BankDetails): Promise<{ counterpartyId: string; paymentDetailId: string }> {
   const entity = await entityId();
-  const found = await nuvion<List<Counterparty & { meta?: { kind?: string; sort_code?: string; account_number?: string } }>>(
-    "GET",
-    `/counterparties?entity_id=${entity}&search=${encodeURIComponent(b.name)}&limit=100`,
-  );
+  const api = await nuvion();
+  const found = await api.counterparties.list({ entity_id: entity, search: b.name, limit: 100 });
   const counterpartyId =
-    found.data.find((c) => c.meta?.kind === "payout" && c.meta.sort_code === b.sortCode && c.meta.account_number === b.accountNumber)?.id ??
+    (found.data as (Counterparty & { meta?: { kind?: string; sort_code?: string; account_number?: string } })[]).find((c) => c.meta?.kind === "payout" && c.meta.sort_code === b.sortCode && c.meta.account_number === b.accountNumber)?.id ??
     (
-      await nuvion<Counterparty>("POST", "/counterparties", {
+      await api.counterparties.create({
         type: "business",
         entity_id: entity,
         nickname: `Payout: ${b.name}`,

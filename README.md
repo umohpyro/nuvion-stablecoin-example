@@ -2,6 +2,8 @@
 
 A small treasury app that holds USDC and USDT in [Nuvion](https://docs.nuvion.co) accounts, shows a deposit address per network, converts between fiat and stablecoin with FX quotes, sends stablecoin to an external wallet, and tracks every transfer. It has **no database**: Nuvion holds all state. It runs on Next.js 16, React 19, Tailwind CSS 4 and shadcn/ui.
 
+It calls Nuvion through the [Nuvion Node SDK](https://github.com/umohpyro/nuvion-node) ([`@umohpyro/nuvion`](https://www.npmjs.com/package/@umohpyro/nuvion), unofficial).
+
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fumohpyro%2Fnuvion-stablecoin-example&project-name=stablecoin-treasury&repository-name=nuvion-stablecoin-example&env=SESSION_SECRET&envDescription=A%20long%20random%20string%20that%20seals%20each%20visitor%27s%20cookie&envLink=https%3A%2F%2Fgithub.com%2Fumohpyro%2Fnuvion-stablecoin-example%23run-it)
 
 > The button asks for one value, `SESSION_SECRET`. Visitors add their own Nuvion sandbox key on the Settings page.
@@ -39,7 +41,6 @@ Open http://localhost:3000/settings, paste your sandbox API key (from the sandbo
 | Variable | Description |
 |---|---|
 | `SESSION_SECRET` | Required in production: a long random string that seals the cookie. Local development generates one for you |
-| `NUVION_API_URL` | Optional. Must be a `*.nuvion.dev` host |
 | `SEND_ONLY_TO_SAVED` | Optional. `true` allows sends only to saved recipients, enforced on the server |
 
 The entity needs a fiat account with a balance to convert from. Then use **Deposit** to add a USDC or USDT account on a network, and **Convert** to fund it.
@@ -74,7 +75,7 @@ These come from running the flows against the sandbox. Each one shapes the code.
 9. **A rejected transfer can still exist.** When a send fails with a `400`, Nuvion has already recorded a transfer with `status: failed` (visible in Activity). A retry needs a fresh `unique_reference`; the same one returns `409 error_duplicate_resource`.
 10. **Child entities need `entity_id` on every call.** Leaving it out returns a confusing `404`.
 11. **Lists return their rows under `data.data`.** Nuvion wraps every response in `data`, and lists put the rows and a `meta` block inside it. `account-details` list paging doesn't work yet, so request `limit=100`.
-12. **Cloudflare blocks the default user agent of some HTTP libraries** (Python's, for one). `src/lib/nuvion.ts` sends its own `User-Agent`.
+12. **Cloudflare blocks the default user agent of some HTTP libraries** (Python's, for one). The [Node SDK](https://github.com/umohpyro/nuvion-node) this app uses sends its own `User-Agent`.
 13. **Validate addresses before you call Nuvion, but know the limit.** An EVM address is valid on every EVM chain, so no check can tell Base from Ethereum. The send screen therefore makes the operator confirm the network before sending. `validateAddress` doesn't verify the EIP-55 checksum; Nuvion validates the format again.
 14. **Read the transfer, don't trust the last thing you heard.** The status page always reads the transfer from Nuvion on each visit.
 15. **A counterparty can carry your own data in `meta`, and the list returns it.** The Recipients page stores each address book entry as a counterparty with `meta: { kind, chain, address }` and finds them with `GET /counterparties?search=Recipient`. The send action reads the network and address back from Nuvion, so the browser can't change where funds go.
@@ -133,7 +134,7 @@ This example leaves out what needs a database or your own controls. Add these be
 ## How it is built
 
 ```
-src/lib/nuvion.ts       Typed API client and error type
+src/lib/nuvion.ts       Node SDK client (@umohpyro/nuvion) and the fields this app reads
 src/lib/webhook.ts      Signature verification
 src/lib/pulse.ts        The stamp the dashboard polls
 src/app/api/webhooks    Stateless webhook receiver (secret sealed in its URL)

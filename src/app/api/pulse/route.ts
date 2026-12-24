@@ -1,5 +1,5 @@
 import { readConfig } from "@/lib/config";
-import { nuvionAs, type List } from "@/lib/nuvion";
+import { nuvionAs } from "@/lib/nuvion";
 import { balanceStamp, deliveryStamp, type Pulse } from "@/lib/pulse";
 
 /**
@@ -14,10 +14,10 @@ export async function GET() {
 
   let pulse: Pulse;
   if (cfg.webhookId) {
-    const logs = await nuvionAs<List<{ id: string; event_id?: string }>>(cfg.apiKey, "GET", `/webhook-logs?entity_webhook_id=${cfg.webhookId}&entity_id=${cfg.entityId}&limit=1`);
+    const logs = await nuvionAs(cfg.apiKey).webhooks.logs({ entity_webhook_id: cfg.webhookId, entity_id: cfg.entityId, limit: 1 });
     pulse = { mode: "webhook", stamp: deliveryStamp(logs.data) };
   } else {
-    const accounts = await nuvionAs<List<{ id: string; balance: { available: number; current: number } }>>(cfg.apiKey, "GET", `/accounts?entity_id=${cfg.entityId}&limit=100`);
+    const accounts = await nuvionAs(cfg.apiKey).accounts.list({ entity_id: cfg.entityId, limit: 100 });
     pulse = { mode: "poll", stamp: balanceStamp(accounts.data) };
   }
   return Response.json(pulse, { headers: { "Cache-Control": "no-store" } });
