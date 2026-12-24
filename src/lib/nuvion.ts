@@ -1,12 +1,21 @@
 import "server-only";
 import { Nuvion, type AccountDetails, type Transfer } from "@umohpyro/nuvion";
 import { getConfig } from "@/lib/config";
+import { pickable } from "@/lib/entities";
 
 /** The SDK client for a given key, for the Settings page while the visitor is still connecting. */
 export const nuvionAs = (apiKey: string) => new Nuvion({ apiKey, environment: "sandbox" });
 
 /** The SDK client with the visitor's own key. Server-only: the key never reaches the browser. */
 export const nuvion = async () => nuvionAs((await getConfig()).apiKey);
+
+/** The entities a visitor can pick from. A key's accounts, asked for without `entity_id`, are its own entity's. */
+export async function listEntities(apiKey: string) {
+  const api = nuvionAs(apiKey);
+  const [accounts, listed] = await Promise.all([api.accounts.list({ limit: 1 }), api.entities.list({ limit: 50 })]);
+  const ownId = accounts.data[0]?.entity_id;
+  return pickable(ownId ? (await api.entities.get(ownId)).entity : undefined, listed.data);
+}
 
 /* ---------- Types: only the fields this app reads ---------- */
 
