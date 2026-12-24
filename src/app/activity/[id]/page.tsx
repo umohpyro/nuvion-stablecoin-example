@@ -1,3 +1,4 @@
+import { NuvionApiError } from "@umohpyro/nuvion";
 import { CircleAlert, CircleCheck, Clock } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -10,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getConfig } from "@/lib/config";
 import { formatAmount, formatDate } from "@/lib/money";
-import { NuvionError, nuvion, type ApiTransfer } from "@/lib/nuvion";
+import { nuvion, type ApiTransfer } from "@/lib/nuvion";
 
 export const metadata: Metadata = { title: "Transfer status" };
 
@@ -31,9 +32,9 @@ async function Transfer({ params }: { params: PageProps<"/activity/[id]">["param
   // Nuvion is the source of truth: the status is read from the API on every visit.
   let t: ApiTransfer;
   try {
-    t = await nuvion<ApiTransfer>("GET", `/transfers/${id}?entity_id=${(await getConfig()).entityId}`);
+    t = (await (await nuvion()).transfers.get(id, { entity_id: (await getConfig()).entityId })) as ApiTransfer;
   } catch (e) {
-    if (e instanceof NuvionError && e.httpStatus === 404) notFound();
+    if (e instanceof NuvionApiError && e.status === 404) notFound();
     throw e;
   }
   const unsettled = t.status === "new" || t.status === "pending";

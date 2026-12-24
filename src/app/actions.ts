@@ -1,5 +1,6 @@
 "use server";
 
+import { NuvionApiError, NuvionError } from "@umohpyro/nuvion";
 import { z } from "zod";
 import { CHAINS, CHAIN_IDS, validateAddress, type Chain } from "@/lib/chains";
 import { destination } from "@/lib/destination";
@@ -7,7 +8,7 @@ import { getConfig } from "@/lib/config";
 import { ConfigError, env } from "@/lib/env";
 import { UserError } from "@/lib/errors";
 import { formatAmount, isStablecoin, parseAmount, ticker } from "@/lib/money";
-import { NuvionError, nuvion, type ApiAccount, type ApiAccountDetails, type ApiTransfer, type FxQuote } from "@/lib/nuvion";
+import { nuvion } from "@/lib/nuvion";
 import { MIN_PAYOUT_MINOR, sortCode, ukAccountNumber } from "@/lib/bank";
 import { bookDetail, createRecipient, getRecipient, listAccounts, loadAccounts, payoutTarget, selfCounterparty, walletDetail } from "@/lib/treasury";
 
@@ -22,7 +23,9 @@ async function guard<T extends object>(fn: () => Promise<T>): Promise<Result<T>>
   try {
     return { ok: true, ...(await fn()) };
   } catch (e) {
-    if (e instanceof NuvionError) return { ok: false, error: friendly(e), code: e.type };
+    if (e instanceof NuvionApiError) return { ok: false, error: friendly(e), code: e.type };
+    // No answer from Nuvion, or a transfer whose outcome is unknown: the SDK's message says what to do.
+    if (e instanceof NuvionError) return { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Please check your input." };
     if (e instanceof UserError) return { ok: false, error: e.message };
     if (e instanceof ConfigError) return { ok: false, error: `${e.message} Connect your sandbox on the Settings page.`, code: "config" };
@@ -32,7 +35,7 @@ async function guard<T extends object>(fn: () => Promise<T>): Promise<Result<T>>
 }
 
 /** Turns Nuvion error types into sentences an operator can act on. */
-function friendly(e: NuvionError): string {
+function friendly(e: NuvionApiError): string {
   switch (e.type) {
     case "error_transfer_insufficient_funds":
       return e.message;
@@ -45,7 +48,7 @@ function friendly(e: NuvionError): string {
     case "error_system_dependency_unavailable":
       return "Nuvion couldn't reach a provider. Wait a moment and try again.";
     default:
-      return e.summary;
+      return e.message;
   }
 }
 
@@ -68,7 +71,7 @@ const walletSchema = z.object({
 export async function createWallet(input: z.input<typeof walletSchema>) {
   return guard(async () => {
     const v = walletSchema.parse(input);
-    const account = await nuvion<{ account: ApiAccount }>("POST", "/accounts", {
+    const account = await (await nuvion()).accounts.create({
       entity_id: await entityId(),
       type: "checking",
       currency: v.currency,
@@ -88,7 +91,7 @@ export async function issueWallet(input: { accountId: string; chain: Chain }) {
 }
 
 async function issueWalletFor(accountId: string, chain: Chain) {
-  await nuvion<{ account_details: ApiAccountDetails }>("POST", "/account-details", { account_id: accountId, entity_id: await entityId(), chain });
+  await (await nuvion()).accountDetails.create({ account_id: accountId, entity_id: await entityId(), chain });
 }
 
 /* ---------------- Convert: FX quote, then a book transfer between two of our accounts ---------------- */
@@ -113,7 +116,7 @@ export async function getQuote(input: z.input<typeof quoteSchema>) {
     const amount = parseAmount(v.amount);
     if (!amount) throw new UserError("Enter an amount greater than zero with at most 2 decimals.");
     if (amount > from.balance.available) throw new UserError(`Available balance is ${formatAmount(from.balance.available, from.currency)}.`);
-    const quote = await nuvion<FxQuote>("POST", "/fx-quotes", {
+    const quote = await (await nuvion()).fxQuotes.create({
       entity_id: await entityId(),
       from_currency: from.currency,
       to_currency: to.currency,
@@ -135,12 +138,13 @@ export async function convert(input: z.input<typeof convertSchema>) {
     const v = convertSchema.parse(input);
     const { from, to } = await pair(v.fromId, v.toId);
     // Independent calls run together: the quote read and the counterparty lookup.
-    const [quote, counterparty] = await Promise.all([nuvion<FxQuote>("GET", `/fx-quotes/${v.quoteId}?entity_id=${await entityId()}`), selfCounterparty()]);
+    const api = await nuvion();
+    const [quote, counterparty] = await Promise.all([api.fxQuotes.get(v.quoteId, { entity_id: await entityId() }), selfCounterparty()]);
     if (quote.quote.status !== "active") throw new UserError("This quote has expired or was already used. Get a new one.");
     if (quote.from !== from.currency || quote.to !== to.currency) throw new UserError("This quote doesn't match the selected accounts.");
 
     const paymentDetailId = await bookDetail(counterparty, to);
-    const transfer = await nuvion<ApiTransfer>("POST", "/transfers", {
+    const transfer = await api.transfers.send({
       entity_id: await entityId(),
       account_id: from.id,
       payment_detail_id: paymentDetailId,
@@ -191,7 +195,7 @@ export async function sendStablecoin(input: z.input<typeof sendSchema>) {
 
     const counterparty = saved?.id ?? (await selfCounterparty());
     const paymentDetailId = await walletDetail(counterparty, account.currency, chain, address, holder);
-    const transfer = await nuvion<ApiTransfer>("POST", "/transfers", {
+    const transfer = await (await nuvion()).transfers.send({
       entity_id: await entityId(),
       account_id: account.id,
       payment_detail_id: paymentDetailId,
@@ -246,7 +250,7 @@ export async function getPayoutQuote(input: z.input<typeof payoutQuoteSchema>) {
     const amount = parseAmount(v.amount);
     if (!amount || amount < MIN_PAYOUT_MINOR) throw new UserError(`Enter at least ${formatAmount(MIN_PAYOUT_MINOR, from.currency)}.`);
     if (amount > from.balance.available) throw new UserError(`Available balance is ${formatAmount(from.balance.available, from.currency)}.`);
-    const q = await nuvion<FxQuote>("POST", "/fx-quotes", { entity_id: await entityId(), from_currency: from.currency, to_currency: "GBP", amount_from: amount, account_id: from.id });
+    const q = await (await nuvion()).fxQuotes.create({ entity_id: await entityId(), from_currency: from.currency, to_currency: "GBP", amount_from: amount, account_id: from.id });
     return { quote: { id: q.id, rate: q.rate, amountFrom: q.amount_from, amountTo: q.amount_to, expiresAt: q.quote.expires_at } };
   });
 }
@@ -259,14 +263,15 @@ export async function payout(input: z.input<typeof payoutSchema>) {
     const v = payoutSchema.parse(input);
     const from = (await listAccounts()).find((a) => a.id === v.fromId);
     if (!from || !isStablecoin(from.currency)) throw new UserError("Choose a stablecoin account.");
-    const quote = await nuvion<FxQuote>("GET", `/fx-quotes/${v.quoteId}?entity_id=${await entityId()}`);
+    const api = await nuvion();
+    const quote = await api.fxQuotes.get(v.quoteId, { entity_id: await entityId() });
     if (quote.quote.status !== "active") throw new UserError("This quote has expired or was already used. Get a new one.");
     if (quote.from !== from.currency || quote.to !== "GBP") throw new UserError("This quote doesn't match the selected account.");
     if (quote.amount_from > from.balance.available) throw new UserError(`Available balance is ${formatAmount(from.balance.available, from.currency)}.`);
 
     const b = v.bank;
     const target = await payoutTarget({ name: b.name, sortCode: sortCode(b.sortCode)!, accountNumber: ukAccountNumber(b.accountNumber)!, bankName: b.bankName, line1: b.line1, city: b.city, postcode: b.postcode });
-    const transfer = await nuvion<ApiTransfer>("POST", "/transfers", {
+    const transfer = await api.transfers.send({
       entity_id: await entityId(),
       account_id: from.id,
       payment_detail_id: target.paymentDetailId,

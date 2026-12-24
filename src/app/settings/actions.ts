@@ -1,5 +1,6 @@
 "use server";
 
+import { NuvionApiError, NuvionError } from "@umohpyro/nuvion";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { z } from "zod";
@@ -7,7 +8,7 @@ import { clearConfig, configSchema, getConfig, readConfig, saveConfig, sealWebho
 import { ConfigError } from "@/lib/env";
 import { publicHttpsOrigin } from "@/lib/origin";
 import { limited } from "@/lib/ratelimit";
-import { NuvionError, nuvionAs, type List } from "@/lib/nuvion";
+import { nuvionAs } from "@/lib/nuvion";
 
 /*
  * Server Actions are public POST endpoints. These ones only ever act with the key the visitor typed, on that
@@ -21,8 +22,8 @@ async function guard<T extends object>(fn: () => Promise<T>): Promise<Result<T>>
     return { ok: true, ...(await fn()) };
   } catch (e) {
     if (e instanceof NuvionError) {
-      if (e.httpStatus === 401) return { ok: false, error: "Nuvion rejected that API key. Check it is a sandbox key from your own dashboard." };
-      return { ok: false, error: e.summary };
+      if (e instanceof NuvionApiError && e.status === 401) return { ok: false, error: "Nuvion rejected that API key. Check it is a sandbox key from your own dashboard." };
+      return { ok: false, error: e.message };
     }
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check your details." };
     if (e instanceof ConfigError) return { ok: false, error: e.message };
@@ -47,7 +48,7 @@ export async function lookup(input: z.input<typeof keySchema>) {
   return guard(async () => {
     await throttle();
     const { apiKey } = keySchema.parse(input);
-    const all = await nuvionAs<List<{ id: string; name: string; status: string }>>(apiKey, "GET", "/entities?limit=50");
+    const all = await nuvionAs(apiKey).entities.list({ limit: 50 });
     return { entities: all.data.filter((e) => e.status === "approved").slice(0, 10).map((e): Option => ({ id: e.id, name: e.name })) };
   });
 }
@@ -57,7 +58,7 @@ export async function lookupStored() {
   return guard(async () => {
     await throttle();
     const { apiKey } = await getConfig();
-    const all = await nuvionAs<List<{ id: string; name: string; status: string }>>(apiKey, "GET", "/entities?limit=50");
+    const all = await nuvionAs(apiKey).entities.list({ limit: 50 });
     return { entities: all.data.filter((e) => e.status === "approved").slice(0, 10).map((e): Option => ({ id: e.id, name: e.name })) };
   });
 }
@@ -74,7 +75,7 @@ export async function connect(input: z.input<typeof configSchema>) {
   return guard(async () => {
     await throttle();
     const cfg = configSchema.parse(input);
-    await nuvionAs(cfg.apiKey, "GET", `/accounts?entity_id=${cfg.entityId}&limit=1`);
+    await nuvionAs(cfg.apiKey).accounts.list({ entity_id: cfg.entityId, limit: 1 });
     await saveConfig({ apiKey: cfg.apiKey, entityId: cfg.entityId }); // a fresh connection starts with no webhook
     revalidatePath("/", "layout");
     return {};
@@ -113,9 +114,9 @@ async function appOrigin(): Promise<string> {
 async function dropWebhook(cfg: { apiKey: string; entityId: string; webhookId?: string }) {
   if (!cfg.webhookId) return;
   try {
-    await nuvionAs(cfg.apiKey, "DELETE", `/entity-webhooks/${cfg.webhookId}`, { entity_id: cfg.entityId });
+    await nuvionAs(cfg.apiKey).webhooks.delete(cfg.webhookId, { entity_id: cfg.entityId });
   } catch (e) {
-    if (!(e instanceof NuvionError && e.httpStatus === 404)) console.error("Couldn't delete the webhook", e);
+    if (!(e instanceof NuvionApiError && e.status === 404)) console.error("Couldn't delete the webhook", e);
   }
 }
 
@@ -136,7 +137,8 @@ export async function registerWebhook() {
     const origin = publicHttpsOrigin(await appOrigin());
     if (!origin) throw new ConfigError("Nuvion only delivers webhooks to a public https address, and this app is running on localhost or plain http. Open the deployed app, or an https tunnel to this one, and register from there.");
 
-    const created = await nuvionAs<{ id: string; secret: string }>(cfg.apiKey, "POST", "/entity-webhooks", {
+    const api = nuvionAs(cfg.apiKey);
+    const created = await api.webhooks.create({
       url: `${origin}/api/webhooks/nuvion/pending`,
       expires_in: 31536000, // required; Nuvion stores it but doesn't expire the webhook
       entity_id: cfg.entityId,
@@ -144,13 +146,13 @@ export async function registerWebhook() {
       enabled_events: EVENTS,
     });
     try {
-      const token = await sealWebhookToken({ secret: created.secret, entityId: cfg.entityId });
-      await nuvionAs(cfg.apiKey, "PATCH", `/entity-webhooks/${created.id}`, { entity_id: cfg.entityId, url: `${origin}/api/webhooks/nuvion/${token}` });
+      const token = await sealWebhookToken({ secret: created.secret!, entityId: cfg.entityId });
+      await api.webhooks.update(created.id, { entity_id: cfg.entityId, url: `${origin}/api/webhooks/nuvion/${token}` });
     } catch (e) {
       await dropWebhook({ ...cfg, webhookId: created.id }); // don't leave a webhook pointing at the placeholder
       throw e;
     }
-    await saveConfig({ ...cfg, webhookId: created.id, webhookSecret: created.secret });
+    await saveConfig({ ...cfg, webhookId: created.id, webhookSecret: created.secret! });
     revalidatePath("/", "layout");
     return {};
   });
@@ -162,11 +164,8 @@ export async function sendTestWebhook() {
     await throttle();
     const cfg = await getConfig();
     if (!cfg.webhookId) throw new ConfigError("Register a webhook first.");
-    const r = await nuvionAs<{ response?: { status?: number } }>(cfg.apiKey, "POST", "/webhook-tests", {
-      entity_webhook_id: cfg.webhookId,
-      event_group: "outflows",
-      event_name: "completed",
-      entity_id: cfg.entityId,
+    const r = await nuvionAs(cfg.apiKey).request<{ response?: { status?: number } }>("POST", "/webhook-tests", {
+      body: { entity_webhook_id: cfg.webhookId, event_group: "outflows", event_name: "completed", entity_id: cfg.entityId },
     });
     return { status: r.response?.status ?? 0 };
   });
